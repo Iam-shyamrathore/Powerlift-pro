@@ -1,94 +1,59 @@
-module.exports = (sequelize, DataTypes) => {
-  const User = sequelize.define('User', {
-    id: {
-      type: DataTypes.UUID,
-      defaultValue: DataTypes.UUIDV4,
-      primaryKey: true
-    },
+const mongoose = require('mongoose');
+const bcrypt = require('bcryptjs');
+
+/**
+ * Defines the schema for a User.
+ * This includes personal details, authentication credentials,
+ * and powerlifting-specific information like bodyweight.
+ */
+const UserSchema = new mongoose.Schema({
     username: {
-      type: DataTypes.STRING,
-      allowNull: false,
-      unique: true,
-      validate: {
-        len: [3, 30],
-        isAlphanumeric: true
-      }
+        type: String,
+        required: [true, 'Please provide a username'],
+        unique: true,
+        trim: true,
     },
     email: {
-      type: DataTypes.STRING,
-      allowNull: false,
-      unique: true,
-      validate: {
-        isEmail: true
-      }
+        type: String,
+        required: [true, 'Please provide an email'],
+        unique: true,
+        match: [
+            /^\w+([.-]?\w+)*@\w+([.-]?\w+)*(\.\w{2,3})+$/,
+            'Please provide a valid email',
+        ],
     },
     password: {
-      type: DataTypes.STRING,
-      allowNull: false,
-      validate: {
-        len: [6, 100]
-      }
+        type: String,
+        required: [true, 'Please provide a password'],
+        minlength: 6,
+        select: false, // Don't send password back in responses
     },
-    firstName: {
-      type: DataTypes.STRING,
-      allowNull: false,
-      validate: {
-        len: [1, 50]
-      }
+    bodyweight: {
+        type: Number,
+        required: [true, 'Please provide your bodyweight in kg'],
     },
-    lastName: {
-      type: DataTypes.STRING,
-      allowNull: false,
-      validate: {
-        len: [1, 50]
-      }
+    weightClass: {
+        type: String,
     },
-    bodyWeight: {
-      type: DataTypes.DECIMAL(5, 2),
-      allowNull: false,
-      validate: {
-        min: 30,
-        max: 300
-      }
-    },
-    weightCategory: {
-      type: DataTypes.ENUM('59', '66', '74', '83', '93', '105', '120', '120+'),
-      allowNull: false
-    },
-    dateOfBirth: {
-      type: DataTypes.DATEONLY,
-      allowNull: false
-    },
-    country: {
-      type: DataTypes.STRING(3),
-      allowNull: false,
-      defaultValue: 'USA'
-    },
-    isVerified: {
-      type: DataTypes.BOOLEAN,
-      defaultValue: false
-    },
-    profileImage: {
-      type: DataTypes.STRING,
-      allowNull: true
-    }
-  }, {
-    tableName: 'users',
-    timestamps: true,
-    indexes: [
-      {
-        unique: true,
-        fields: ['email']
-      },
-      {
-        unique: true,
-        fields: ['username']
-      },
-      {
-        fields: ['weightCategory']
-      }
-    ]
-  });
+}, { timestamps: true });
 
-  return User;
+// Middleware to hash the password before saving a user document.
+// This is a security best practice.
+UserSchema.pre('save', async function (next) {
+    if (!this.isModified('password')) {
+        return next();
+    }
+    const salt = await bcrypt.genSalt(10);
+    this.password = await bcrypt.hash(this.password, salt);
+    next();
+});
+
+// Instance method to compare an entered password with the hashed password in the DB.
+UserSchema.methods.matchPassword = async function (enteredPassword) {
+    return await bcrypt.compare(enteredPassword, this.password);
 };
+
+const User = mongoose.model('User', UserSchema);
+
+module.exports = User;
+

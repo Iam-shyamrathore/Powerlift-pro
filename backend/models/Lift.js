@@ -1,92 +1,45 @@
-module.exports = (sequelize, DataTypes) => {
-  const Lift = sequelize.define('Lift', {
-    id: {
-      type: DataTypes.UUID,
-      defaultValue: DataTypes.UUIDV4,
-      primaryKey: true
-    },
-    userId: {
-      type: DataTypes.UUID,
-      allowNull: false,
-      references: {
-        model: 'users',
-        key: 'id'
-      }
+const mongoose = require('mongoose');
+
+/**
+ * Defines the schema for a logged Lift.
+ * This version is aligned with the MVP's data structure.
+ */
+const LiftSchema = new mongoose.Schema({
+    user: {
+        type: mongoose.Schema.ObjectId,
+        ref: 'User',
+        required: true,
     },
     liftType: {
-      type: DataTypes.ENUM('squat', 'bench', 'deadlift'),
-      allowNull: false
+        type: String,
+        required: [true, 'Please select a lift type.'],
+        enum: ['squat', 'bench', 'deadlift'],
     },
     weight: {
-      type: DataTypes.DECIMAL(6, 2),
-      allowNull: false,
-      validate: {
-        min: 0,
-        max: 1000
-      }
+        type: Number,
+        required: [true, 'Please provide the weight lifted in kg.'],
     },
     reps: {
-      type: DataTypes.INTEGER,
-      allowNull: false,
-      defaultValue: 1,
-      validate: {
+        type: Number,
+        required: [true, 'Please provide the number of reps.'],
         min: 1,
-        max: 100
-      }
     },
     bodyWeightAtTime: {
-      type: DataTypes.DECIMAL(5, 2),
-      allowNull: false
+        type: Number,
+        required: [true, 'Please provide your bodyweight at the time of the lift.'],
     },
-    weightCategory: {
-      type: DataTypes.ENUM('59', '66', '74', '83', '93', '105', '120', '120+'),
-      allowNull: false
+    weightClass: {
+        type: String,
+        required: true,
     },
-    competitionDate: {
-      type: DataTypes.DATEONLY,
-      allowNull: false,
-      defaultValue: DataTypes.NOW
+    status: {
+        type: String,
+        enum: ['pending', 'verified', 'rejected'],
+        default: 'pending',
     },
-    meetName: {
-      type: DataTypes.STRING,
-      allowNull: true
-    },
-    verified: {
-      type: DataTypes.BOOLEAN,
-      defaultValue: false
-    },
-    verificationStatus: {
-      type: DataTypes.ENUM('pending', 'approved', 'rejected'),
-      defaultValue: 'pending'
-    },
-    notes: {
-      type: DataTypes.TEXT,
-      allowNull: true
-    }
-  }, {
-    tableName: 'lifts',
-    timestamps: true,
-    indexes: [
-      {
-        fields: ['userId']
-      },
-      {
-        fields: ['liftType']
-      },
-      {
-        fields: ['weightCategory']
-      },
-      {
-        fields: ['verified']
-      },
-      {
-        fields: ['weight']
-      },
-      {
-        fields: ['liftType', 'weightCategory', 'weight']
-      }
-    ]
-  });
+}, { timestamps: true });
 
-  return Lift;
-};
+const Lift = mongoose.model('Lift', LiftSchema);
+
+module.exports = Lift;
+

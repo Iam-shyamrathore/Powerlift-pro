@@ -1,173 +1,192 @@
 const express = require('express');
-const { Lift, User } = require('../models');
-const { Op } = require('sequelize');
 const router = express.Router();
+const Lift = require('../models/Lift');
 
-// Get rankings
-router.get('/', async (req, res, next) => {
-  try {
-    const { 
-      liftType = 'total',
-      weightCategory,
-      verified = 'true',
-      limit = 50,
-      offset = 0 
-    } = req.query;
-    
-    let whereClause = {};
-    
-    if (weightCategory) {
-      whereClause.weightCategory = weightCategory;
-    }
-    
-    if (verified === 'true') {
-      whereClause.verified = true;
-    }
-    
-    let rankings;
-    
-    if (liftType === 'total') {
-      // Calculate total for each user
-      rankings = await User.findAll({
-        attributes: [
-          'id', 'username', 'firstName', 'lastName', 'weightCategory', 'bodyWeight'
-        ],
-        include: [
-          {
-            model: Lift,
-            as: 'lifts',
-            where: whereClause,
-            attributes: ['liftType', 'weight'],
-            required: true
-          }
-        ],
-        limit: parseInt(limit),
-        offset: parseInt(offset)
-      });
-      
-      // Process total calculations
-      rankings = rankings.map(user => {
-        const lifts = user.lifts;
-        const squat = lifts.find(l => l.liftType === 'squat')?.weight || 0;
-        const bench = lifts.find(l => l.liftType === 'bench')?.weight || 0;
-        const deadlift = lifts.find(l => l.liftType === 'deadlift')?.weight || 0;
-        const total = parseFloat(squat) + parseFloat(bench) + parseFloat(deadlift);
-        
-        return {
-          ...user.toJSON(),
-          total,
-          squat,
-          bench,
-          deadlift
-        };
-      }).filter(user => user.total > 0)
-        .sort((a, b) => b.total - a.total);
-        
-    } else {
-      // Single lift rankings
-      whereClause.liftType = liftType;
-      
-      const lifts = await Lift.findAll({
-        where: whereClause,
-        include: [
-          {
-            model: User,
-            as: 'user',
-            attributes: ['id', 'username', 'firstName', 'lastName']
-          }
-        ],
-        order: [['weight', 'DESC']],
-        limit: parseInt(limit),
-        offset: parseInt(offset)
-      });
-      
-      rankings = lifts.map(lift => ({
-        ...lift.toJSON(),
-        user: lift.user
-      }));
-    }
-    
-    // Add rankings
-    rankings = rankings.map((item, index) => ({
-      ...item,
-      rank: index + 1
-    }));
-    
-    res.json({
-      rankings,
-      total: rankings.length,
-      liftType,
-      weightCategory: weightCategory || 'all'
-    });
-  } catch (error) {
-    next(error);
-  }
-});
+/**
+ * @route   GET /api/rankings
+ * @desc    Get rankings, filterable by liftType and weightClass
+ * @access  Public
+ */
+router.get('/', async (req, res) => {
+    try {
+        const { liftType = 'total', weightClass } = req.query;
 
-// Get leaderboard summary
-router.get('/leaderboard', async (req, res, next) => {
-  try {
-    const categories = ['59', '66', '74', '83', '93', '105', '120', '120+'];
-    const liftTypes = ['squat', 'bench', 'deadlift', 'total'];
-    
-    const leaderboard = {};
-    
-    for (const category of categories) {
-      leaderboard[category] = {};
-      
-      for (const type of liftTypes) {
-        if (type === 'total') {
-          // Get best total for category
-          const users = await User.findAll({
-            where: { weightCategory: category },
-            include: [
-              {
-                model: Lift,
-                as: 'lifts',
-                where: { verified: true },
-                attributes: ['liftType', 'weight']
-              }
-            ]
-          });
-          
-          const totals = users.map(user => {
-            const lifts = user.lifts;
-            const squat = lifts.find(l => l.liftType === 'squat')?.weight || 0;
-            const bench = lifts.find(l => l.liftType === 'bench')?.weight || 0;
-            const deadlift = lifts.find(l => l.liftType === 'deadlift')?.weight || 0;
-            const total = parseFloat(squat) + parseFloat(bench) + parseFloat(deadlift);
-            
-            return { user, total };
-          }).filter(item => item.total > 0)
-            .sort((a, b) => b.total - a.total);
-          
-          leaderboard[category][type] = totals[0] || null;
+        let rankings;
+
+        if (liftType === 'total') {
+            rankings = await getTotalRankings(weightClass);
         } else {
-          const topLift = await Lift.findOne({
-            where: { 
-              liftType: type, 
-              weightCategory: category,
-              verified: true 
-            },
-            include: [
-              {
-                model: User,
-                as: 'user',
-                attributes: ['username', 'firstName', 'lastName']
-              }
-            ],
-            order: [['weight', 'DESC']]
-          });
-          
-          leaderboard[category][type] = topLift;
+            rankings = await getSingleLiftRankings(liftType, weightClass);
         }
-      }
+
+        res.status(200).json({
+            rankings,
+            filters: { liftType, weightClass: weightClass || 'all' }
+        });
+    } catch (error) {
+        console.error('Error fetching rankings:', error);
+        res.status(500).json({ error: 'Server error fetching rankings' });
     }
-    
-    res.json(leaderboard);
-  } catch (error) {
-    next(error);
-  }
 });
 
-module.exports = router;    
+/**
+ * Calculates rankings based on a user's total (best squat + bench + deadlift).
+ */
+const getTotalRankings = async (weightClass) => {
+    const matchStage = {};
+    // This is the line we're changing. We are no longer filtering by status.
+    // matchStage.status = 'verified'; 
+    if (weightClass && weightClass !== 'all') {
+        matchStage.weightClass = weightClass;
+    }
+
+    const aggregationPipeline = [
+        { $match: matchStage },
+        { $sort: { weight: -1 } },
+        {
+            $group: {
+                _id: { user: "$user", liftType: "$liftType" },
+                bestLift: { $first: "$weight" }
+            }
+        },
+        {
+            $group: {
+                _id: "$_id.user",
+                lifts: { $push: { k: "$_id.liftType", v: "$bestLift" } }
+            }
+        },
+        {
+            $lookup: {
+                from: 'users',
+                localField: '_id',
+                foreignField: '_id',
+                as: 'user'
+            }
+        },
+        { $unwind: '$user' },
+        {
+            $project: {
+                user: { _id: 1, username: 1, weightClass: 1 },
+                lifts: { $arrayToObject: "$lifts" }
+            }
+        },
+        {
+            $project: {
+                user: 1,
+                squat: { $ifNull: ["$lifts.squat", 0] },
+                bench: { $ifNull: ["$lifts.bench", 0] },
+                deadlift: { $ifNull: ["$lifts.deadlift", 0] },
+                total: {
+                    $add: [
+                        { $ifNull: ["$lifts.squat", 0] },
+                        { $ifNull: ["$lifts.bench", 0] },
+                        { $ifNull: ["$lifts.deadlift", 0] }
+                    ]
+                }
+            }
+        },
+        { $sort: { total: -1 } },
+        { $limit: 100 },
+        { 
+            $addFields: {
+                bestLift: "$total"
+            }
+        },
+        {
+            $group: {
+                _id: null,
+                items: { $push: "$$ROOT" }
+            }
+        },
+        {
+            $unwind: {
+                path: "$items",
+                includeArrayIndex: "rank"
+            }
+        },
+        {
+            $replaceRoot: {
+                newRoot: {
+                    $mergeObjects: [
+                        "$items",
+                        { rank: { $add: ["$rank", 1] } }
+                    ]
+                }
+            }
+        }
+    ];
+
+    return await Lift.aggregate(aggregationPipeline);
+};
+
+
+/**
+ * Calculates rankings for a single lift type (squat, bench, or deadlift).
+ */
+const getSingleLiftRankings = async (liftType, weightClass) => {
+    const matchStage = { liftType };
+    // This is the line we're changing. We are no longer filtering by status.
+    // matchStage.status = 'verified'; 
+    if (weightClass && weightClass !== 'all') {
+        matchStage.weightClass = weightClass;
+    }
+     const aggregationPipeline = [
+        { $match: matchStage },
+        { $sort: { weight: -1 } },
+        {
+            $group: {
+                _id: "$user",
+                bestLiftDoc: { $first: "$$ROOT" }
+            }
+        },
+        { $replaceRoot: { newRoot: "$bestLiftDoc" } },
+        { $sort: { weight: -1 } },
+        { $limit: 100 },
+        {
+             $lookup: {
+                from: 'users',
+                localField: 'user',
+                foreignField: '_id',
+                as: 'user'
+            }
+        },
+        { $unwind: '$user' },
+        {
+            $project: {
+                user: { _id: 1, username: 1, weightClass: 1 },
+                bestLift: "$weight",
+                squat: { $cond: [{ $eq: ["$liftType", "squat"] }, "$weight", 0] },
+                bench: { $cond: [{ $eq: ["$liftType", "bench"] }, "$weight", 0] },
+                deadlift: { $cond: [{ $eq: ["$liftType", "deadlift"] }, "$weight", 0] },
+                total: "$weight"
+            }
+        },
+        {
+            $group: {
+                _id: null,
+                items: { $push: "$$ROOT" }
+            }
+        },
+        {
+            $unwind: {
+                path: "$items",
+                includeArrayIndex: "rank"
+            }
+        },
+        {
+            $replaceRoot: {
+                newRoot: {
+                    $mergeObjects: [
+                        "$items",
+                        { rank: { $add: ["$rank", 1] } }
+                    ]
+                }
+            }
+        }
+    ];
+
+    return await Lift.aggregate(aggregationPipeline);
+};
+
+module.exports = router;
+
